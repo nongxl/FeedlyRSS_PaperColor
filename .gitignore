@@ -1,0 +1,70 @@
+# ==============================================================================
+# PlatformIO & Embedded Build Artifacts
+# ==============================================================================
+.pio/
+.cache/
+.dummy
+compile_commands.json
+*.elf
+*.bin
+*.hex
+*.map
+.sconsign*
+
+# ==============================================================================
+# IDE & System Files
+# ==============================================================================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# ==============================================================================
+# Python & Virtual Environments
+# ==============================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+ENV/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# ==============================================================================
+# Sensitive Configurations & Private Subscriptions
+# ==============================================================================
+# Keep templates (.example.*), ignore active local files
+config/config.yaml
+config.yaml
+*.env
+.env*
+*.opml
+!config/feeds.example.opml
+
+# ==============================================================================
+# Local Runtime Databases & Media Data
+# ==============================================================================
+data/
+server/data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log
+
+# ==============================================================================
+# Internal Developer Notes & Documentation
+# ==============================================================================
+docs/
+TODO.md

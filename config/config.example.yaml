@@ -1,0 +1,77 @@
+# ==============================================================================
+# PaperFeed Server Configuration Example
+# Copy this file to `config.yaml` and adjust settings for your environment.
+# ==============================================================================
+
+server:
+  host: "0.0.0.0"
+  port: 8000
+  base_url: "http://192.168.1.100:8000" # Local network URL reachable by PaperColor
+  log_level: "INFO"                     # DEBUG, INFO, WARNING, ERROR, CRITICAL
+  secret_key: "change-this-to-a-secure-random-string-in-production"
+
+storage:
+  database_path: "data/paperfeed.db"
+  media_dir: "data/media"
+  cache_dir: "data/cache"
+
+proxy:
+  # Global default proxy settings (used for upstream RSS fetching & article downloads)
+  # Supported types: "direct", "http", "socks5"
+  default:
+    enabled: false
+    type: "socks5"
+    host: "127.0.0.1"
+    port: 10808
+    username: ""
+    password: ""
+  # Specific domain or feed override rules
+  overrides:
+    - domain: "nytimes.com"
+      type: "socks5"
+      host: "127.0.0.1"
+      port: 10808
+    - domain: "medium.com"
+      type: "http"
+      host: "127.0.0.1"
+      port: 10809
+
+feed_engine:
+  refresh_interval_minutes: 60
+  request_timeout_seconds: 30
+  max_concurrent_fetches: 5
+  user_agent: "PaperFeed/0.1.0 (+https://github.com/user/paperfeed)"
+
+article_engine:
+  extract_full_content: true
+  min_reading_words_per_minute: 250
+  content_cleaning:
+    strip_nav_elements: true
+    strip_advertisements: true
+    strip_comments: true
+
+reading_queue:
+  fresh_window_hours: 48              # Articles within 48h considered Fresh
+  backlog_window_days: 14             # Articles within 14 days considered Backlog
+  target_inventory_minutes: 120       # Target queue reading time (1-2 hours)
+  low_inventory_threshold_minutes: 45 # Replenish when remaining reading time drops below 45m
+  min_guaranteed_minutes: 30          # Minimum guaranteed reading time
+  fresh_ratio: 0.6                    # Balance ratio between Fresh and Backlog
+  max_articles_per_feed: 3            # Avoid single feed dominating the queue
+
+media_engine:
+  target_display:
+    width: 400
+    height: 600
+    color_palette: "spectra_6"    # Black, White, Red, Yellow, Blue, Green
+    dither_algorithm: "floyd_steinberg"
+  max_image_dimension_px: 1200
+  generate_qr_code: true          # Generate QR code for original article URL
+
+device:
+  device_token: "papercolor-sync-token"
+  sync_batch_size: 20
+  cache_limits:
+    max_stored_articles: 100
+    max_media_storage_mb: 2048    # 2GB max on microSD
+

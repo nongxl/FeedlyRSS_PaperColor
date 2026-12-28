@@ -1,0 +1,17 @@
+[Unit]
+Description=PaperFeed Server Service
+After=network.target
+
+[Service]
+Type=simple
+User=pi
+Group=pi
+WorkingDirectory=/opt/PaperFeed/server
+Environment="PAPERFEED_CONFIG_PATH=/opt/PaperFeed/config/config.yaml"
+ExecStart=/opt/PaperFeed/server/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+

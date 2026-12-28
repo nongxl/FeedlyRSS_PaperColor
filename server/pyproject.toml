@@ -1,0 +1,58 @@
+[project]
+name = "paperfeed-server"
+version = "1.0.0"
+description = "PaperFeed: Self-hosted Digital Magazine System for M5Stack PaperColor"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [
+    { name = "PaperFeed Team" }
+]
+dependencies = [
+    "fastapi>=0.110.0",
+    "uvicorn[standard]>=0.28.0",
+    "pydantic>=2.6.0",
+    "pydantic-settings>=2.2.0",
+    "sqlalchemy[asyncio]>=2.0.28",
+    "greenlet>=3.0.0",
+    "aiosqlite>=0.20.0",
+    "alembic>=1.13.0",
+    "pyyaml>=6.0.1",
+    "httpx[socks]>=0.27.0",
+    "feedparser>=6.0.11",
+    "beautifulsoup4>=4.12.3",
+    "readability-lxml>=0.8.1",
+    "beautifulsoup4>=4.12.3",
+    "readability-lxml>=0.8.1",
+    "lxml>=5.0.0",
+    "pillow>=10.2.0",
+    "qrcode>=7.4.2",
+    "apscheduler>=3.10.4",
+    "defusedxml>=0.7.1",
+    "python-multipart>=0.0.9",
+    "zhconv>=1.4.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.1.0",
+    "pytest-asyncio>=0.23.0",
+    "httpx>=0.27.0",
+    "black>=24.2.0",
+    "ruff>=0.3.0",
+]
+
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["app*"]
+exclude = ["tests*", "data*", "alembic*"]
+
