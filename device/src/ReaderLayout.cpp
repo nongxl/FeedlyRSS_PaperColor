@@ -349,7 +349,7 @@ std::vector<RenderPage> ReaderLayout::paginate(
                 if (hasLocalAsset) {
                     int imgH = 200;
                     if (imgW > 0 && imgRawH > 0) {
-                        const float maxImgH = 280.0f;
+                        const float maxImgH = 480.0f;
                         float scale = std::min(1.0f, std::min((float)CONTENT_WIDTH / (float)imgW, maxImgH / (float)imgRawH));
                         imgH = std::max(64, (int)(imgRawH * scale));
                     }

@@ -196,3 +196,70 @@ async def test_media_pipeline_and_rest_endpoints(tmp_path: Path):
             jump_resp = await client.get(f"/s/{short_link.short_code}", follow_redirects=False)
             assert jump_resp.status_code == 302
             assert jump_resp.headers["location"] == "https://m.com/posts/1"
+
+            # 6. Original image proxy endpoint (returns 200 with image bytes)
+            orig_resp = await client.get(f"/api/v1/assets/{asset_id}/original")
+            assert orig_resp.status_code == 200
+            assert orig_resp.headers["content-type"].startswith("image/")
+            assert len(orig_resp.content) > 100
+
+
+def test_output_palette_matches_device_pure_spectra6():
+    """Verify every pixel in the output PNG satisfies device-side isPureSpectra6Color (<=16 or >=239)."""
+    raw_bytes = _create_test_rgb_image_bytes(width=400, height=300)
+    png_bytes, _, _ = prepare_and_dither_image(raw_bytes, max_width=368, max_height=480)
+
+    with Image.open(io.BytesIO(png_bytes)) as out_img:
+        rgb = out_img.convert("RGB")
+        unique_colors = set(rgb.getdata())
+        assert len(unique_colors) <= 6
+        for r, g, b in unique_colors:
+            for ch in (r, g, b):
+                assert ch <= 16 or ch >= 239, f"Non-pure Spectra 6 color {(r, g, b)} would trigger double-dither!"
+
+
+def test_landscape_auto_rotate_clockwise():
+    """Verify wide landscape images rotate 90 deg clockwise to maximize 368x480 display area."""
+    raw_bytes = _create_test_rgb_image_bytes(width=1600, height=900)
+    png_bytes, width, height = prepare_and_dither_image(
+        raw_bytes,
+        max_width=368,
+        max_height=480,
+        auto_rotate_landscape=True,
+    )
+    assert width == 270
+    assert height == 480
+
+
+def test_grayscale_diagram_routes_to_pure_bw():
+    """Verify grayscale/table images use clean B&W Atkinson dithering with zero color speckle."""
+    img = Image.new("RGB", (400, 300), (255, 255, 255))
+    for y in range(60, 240):
+        for x in range(60, 340):
+            if (x // 20 + y // 20) % 2 == 0:
+                img.putpixel((x, y), (90, 90, 90))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+
+    png_bytes, _, _ = prepare_and_dither_image(buf.getvalue(), max_width=368, max_height=480)
+    with Image.open(io.BytesIO(png_bytes)) as out_img:
+        unique_colors = set(out_img.convert("RGB").getdata())
+        assert unique_colors.issubset({(0, 0, 0), (255, 255, 255)})
+
+
+def test_neutral_gray_does_not_turn_green():
+    """Verify neutral mid-gray shadows never snap to Green under CIELAB chroma-weighted matching."""
+    img = Image.new("RGB", (200, 200), (110, 110, 110))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+
+    png_bytes, _, _ = prepare_and_dither_image(
+        buf.getvalue(),
+        max_width=368,
+        max_height=480,
+        enhance_contrast=False,
+    )
+    with Image.open(io.BytesIO(png_bytes)) as out_img:
+        unique_colors = set(out_img.convert("RGB").get_flattened_data())
+        assert (0, 255, 0) not in unique_colors
+        assert unique_colors.issubset({(0, 0, 0), (255, 255, 255)})

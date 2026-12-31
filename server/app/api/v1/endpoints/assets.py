@@ -68,6 +68,46 @@ async def get_asset_file_endpoint(
     )
 
 
+def _sniff_image_mime(data: bytes) -> str:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"GIF87a") or data.startswith(b"GIF89a"):
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/jpeg"
+
+
+@router.get("/{asset_id}/original")
+async def get_asset_original_endpoint(
+    asset_id: int,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    media_service: MediaService = Depends(get_media_service),
+):
+    """Proxy original remote image bytes (with proper Referer & proxy), falling back to local dithered PNG."""
+    asset = await session.get(Asset, asset_id)
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found")
+
+    if (
+        asset.asset_type != "qr_code"
+        and asset.original_url
+        and asset.original_url.startswith(("http://", "https://"))
+    ):
+        raw_bytes = await media_service.download_image_bytes(asset.original_url)
+        if raw_bytes:
+            return Response(
+                content=raw_bytes,
+                media_type=_sniff_image_mime(raw_bytes),
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+
+    return await get_asset_file_endpoint(asset_id=asset_id, request=request, session=session)
+
+
 @router.post("/process-article/{article_id}")
 async def process_article_media_endpoint(
     article_id: int,

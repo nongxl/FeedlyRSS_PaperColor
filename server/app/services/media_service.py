@@ -154,8 +154,9 @@ class MediaService:
                 prepare_and_dither_image,
                 image_bytes=raw_bytes,
                 max_width=min(368, self.config.media_engine.target_display.width),
-                max_height=min(260, self.config.media_engine.target_display.height),
+                max_height=min(480, self.config.media_engine.target_display.height),
                 dither_algorithm=self.config.media_engine.target_display.dither_algorithm,
+                auto_rotate_landscape=True,
             )
         except Exception as e:
             logger.error("Spectra 6 dithering failed for %s: %s", source_url, e)
@@ -265,8 +266,9 @@ class MediaService:
                 prepare_and_dither_image,
                 image_bytes=raw_bytes,
                 max_width=min(368, self.config.media_engine.target_display.width),
-                max_height=min(260, self.config.media_engine.target_display.height),
+                max_height=min(480, self.config.media_engine.target_display.height),
                 dither_algorithm=self.config.media_engine.target_display.dither_algorithm,
+                auto_rotate_landscape=True,
             )
         except Exception as e:
             logger.error("Spectra 6 dithering failed for %s: %s", source_url, e)

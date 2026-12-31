@@ -507,6 +507,7 @@ ADMIN_HTML_TEMPLATE = """<!DOCTYPE html>
           <div id="readerMeta" class="reader-meta"></div>
         </div>
         <div style="display:flex; gap:8px; flex-shrink:0;">
+          <button type="button" id="readerImgModeBtn" class="btn" style="background:#188038;" onclick="toggleReaderImgMode()" title="在原图与墨水屏6色抖动预览间切换">原图模式</button>
           <a id="readerSourceLink" href="#" target="_blank" rel="noopener" class="btn" style="background:#5f6368; display:none;">原文</a>
           <button class="btn btn-red" onclick="closeArticleReader()">关闭</button>
         </div>
@@ -659,6 +660,23 @@ ADMIN_HTML_TEMPLATE = """<!DOCTYPE html>
         .replace(/"/g, '&quot;');
     }
 
+    var _readerShowOriginal = true;
+    function toggleReaderImgMode() {
+      _readerShowOriginal = !_readerShowOriginal;
+      var btn = document.getElementById('readerImgModeBtn');
+      if (btn) {
+        btn.textContent = _readerShowOriginal ? '原图模式' : '墨水屏模式';
+        btn.style.background = _readerShowOriginal ? '#188038' : '#1a73e8';
+      }
+      var imgs = document.querySelectorAll('#readerBody img[data-dither-src]');
+      imgs.forEach(function(img) {
+        var nextSrc = _readerShowOriginal ? img.getAttribute('data-orig-src') : img.getAttribute('data-dither-src');
+        if (nextSrc && img.getAttribute('src') !== nextSrc) {
+          img.setAttribute('src', nextSrc);
+        }
+      });
+    }
+
     function closeArticleReader() {
       document.getElementById('readerModal').classList.remove('open');
     }
@@ -713,7 +731,15 @@ ADMIN_HTML_TEMPLATE = """<!DOCTYPE html>
             if (b.type === 'code') return '<pre><code>' + escapeHtml(b.code) + '</code></pre>';
             if (b.type === 'image') {
               var cap = b.caption ? '<figcaption style="font-size:12px;color:#666;margin-top:4px;">' + escapeHtml(b.caption) + '</figcaption>' : '';
-              return '<figure><img src="' + escapeHtml(b.src) + '" alt="' + escapeHtml(b.alt || '') + '" loading="lazy">' + cap + '</figure>';
+              var rawSrc = b.src || '';
+              var isQr = (b.caption || '').indexOf('QR') >= 0 || (b.alt || '').indexOf('QR') >= 0;
+              if (!isQr && rawSrc.indexOf('/api/v1/assets/') >= 0) {
+                var cleanSrc = rawSrc.split('?')[0].replace(/\/$/, '');
+                var origSrc = cleanSrc + '/original';
+                var initSrc = _readerShowOriginal ? origSrc : cleanSrc;
+                return '<figure><img src="' + escapeHtml(initSrc) + '" data-dither-src="' + escapeHtml(cleanSrc) + '" data-orig-src="' + escapeHtml(origSrc) + '" onerror="if(this.getAttribute(\'src\')!==this.dataset.ditherSrc){this.setAttribute(\'src\',this.dataset.ditherSrc);}" alt="' + escapeHtml(b.alt || '') + '" loading="lazy">' + cap + '</figure>';
+              }
+              return '<figure><img src="' + escapeHtml(rawSrc) + '" referrerpolicy="no-referrer" alt="' + escapeHtml(b.alt || '') + '" loading="lazy">' + cap + '</figure>';
             }
             if (b.type === 'link') {
               return '<p><a href="' + escapeHtml(b.url) + '" target="_blank" rel="noopener">' + escapeHtml(b.text || b.url) + '</a></p>';
