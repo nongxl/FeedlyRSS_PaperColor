@@ -661,6 +661,13 @@ ADMIN_HTML_TEMPLATE = """<!DOCTYPE html>
     }
 
     var _readerShowOriginal = true;
+    function handleReaderImgError(img) {
+      var fallback = img.getAttribute('data-dither-src');
+      if (fallback && img.getAttribute('src') !== fallback) {
+        img.setAttribute('src', fallback);
+      }
+    }
+
     function toggleReaderImgMode() {
       _readerShowOriginal = !_readerShowOriginal;
       var btn = document.getElementById('readerImgModeBtn');
@@ -737,7 +744,7 @@ ADMIN_HTML_TEMPLATE = """<!DOCTYPE html>
                 var cleanSrc = rawSrc.split('?')[0].replace(/\/$/, '');
                 var origSrc = cleanSrc + '/original';
                 var initSrc = _readerShowOriginal ? origSrc : cleanSrc;
-                return '<figure><img src="' + escapeHtml(initSrc) + '" data-dither-src="' + escapeHtml(cleanSrc) + '" data-orig-src="' + escapeHtml(origSrc) + '" onerror="if(this.getAttribute(\'src\')!==this.dataset.ditherSrc){this.setAttribute(\'src\',this.dataset.ditherSrc);}" alt="' + escapeHtml(b.alt || '') + '" loading="lazy">' + cap + '</figure>';
+                return '<figure><img src="' + escapeHtml(initSrc) + '" data-dither-src="' + escapeHtml(cleanSrc) + '" data-orig-src="' + escapeHtml(origSrc) + '" onerror="handleReaderImgError(this)" alt="' + escapeHtml(b.alt || '') + '" loading="lazy">' + cap + '</figure>';
               }
               return '<figure><img src="' + escapeHtml(rawSrc) + '" referrerpolicy="no-referrer" alt="' + escapeHtml(b.alt || '') + '" loading="lazy">' + cap + '</figure>';
             }
