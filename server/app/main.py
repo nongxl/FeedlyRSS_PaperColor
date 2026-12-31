@@ -52,17 +52,24 @@ def create_app(
 
     cleanup_service = CleanupService(config)
 
+    queue_scheduler = QueueScheduler(config)
+    queue_service = QueueService(config, queue_scheduler)
+    sync_service = SyncService(
+        config,
+        queue_service,
+        media_service=media_service,
+        session_factory=db_manager.session_factory,
+        article_service=article_service,
+    )
+
     scheduler = FeedScheduler(
         config=config,
         session_factory=db_manager.session_factory,
         fetcher=fetcher,
         article_service=article_service,
         cleanup_service=cleanup_service,
+        sync_service=sync_service,
     )
-
-    queue_scheduler = QueueScheduler(config)
-    queue_service = QueueService(config, queue_scheduler)
-    sync_service = SyncService(config, queue_service, media_service=media_service, session_factory=db_manager.session_factory)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

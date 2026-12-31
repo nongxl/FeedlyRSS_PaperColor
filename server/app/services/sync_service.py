@@ -54,11 +54,13 @@ class SyncService:
         queue_service: QueueService,
         media_service: Optional[MediaService] = None,
         session_factory: Optional[async_sessionmaker[AsyncSession]] = None,
+        article_service: Optional[Any] = None,
     ):
         self.config = config
         self.queue_service = queue_service
         self.media_service = media_service
         self.session_factory = session_factory
+        self.article_service = article_service
         self._media_db_lock = asyncio.Semaphore(1)
         self._pending_media_ids: Set[int] = set()
 
@@ -249,20 +251,20 @@ class SyncService:
         for a in assets_res.scalars().all():
             assets_map.setdefault(a.article_id, []).append(a)
 
-        # Schedule serialized background media processing if any active article lacks assets
-        # or still has unprocessed remote http(s) image URLs in its JSON document,
+        # Schedule serialized background media processing if any active article lacks JSON,
+        # lacks assets, or still has unprocessed remote http(s) image URLs in its JSON document,
         # without blocking the device manifest HTTP response.
         if self.media_service and active_article_ids:
             unprocessed_ids = [
                 art.id for art, _, _ in records
-                if (art.id not in assets_map or self._article_has_unprocessed_images(art.id))
+                if self._article_needs_media_prep(art.id, assets_map)
                 and art.id not in self._pending_media_ids
             ]
             if unprocessed_ids:
                 logger.info("Found %d articles needing background media processing", len(unprocessed_ids))
-                for aid in unprocessed_ids[:25]:
+                for aid in unprocessed_ids:
                     self._pending_media_ids.add(aid)
-                    asyncio.create_task(self._safe_background_media_process(aid))
+                asyncio.create_task(self._run_background_media_batch(unprocessed_ids))
 
         download_items: List[SyncManifestItem] = []
         is_incremental = bool(since_version and since_version != current_version)
@@ -474,11 +476,17 @@ class SyncService:
             records = (await session.execute(q_stmt)).all()
 
             if self.media_service:
+                active_ids = [art.id for art, _ in records]
+                assets_map: Dict[int, List[Asset]] = {}
+                if active_ids:
+                    a_res = await session.execute(select(Asset).where(Asset.article_id.in_(active_ids)))
+                    for ast in a_res.scalars().all():
+                        assets_map.setdefault(ast.article_id, []).append(ast)
                 for art, _ in records:
-                    if self._article_has_unprocessed_images(art.id):
+                    if self._article_needs_media_prep(art.id, assets_map):
                         try:
                             async with self._media_db_lock:
-                                await self.media_service.process_article_media(session, art.id)
+                                await self._ensure_article_and_media(session, art.id)
                         except Exception as me:
                             logger.warning("Sync Now media processing failed for article %d: %s", art.id, me)
 
@@ -505,15 +513,78 @@ class SyncService:
                 return True
         return False
 
+    def _article_needs_media_prep(self, article_id: int, assets_map: Dict[int, List[Asset]]) -> bool:
+        """Check if an article lacks JSON document, lacks assets, or has unprocessed remote images."""
+        if not self.media_service:
+            return False
+        if article_id not in assets_map:
+            return True
+        dto = self.media_service.article_storage.read_article_json(article_id)
+        if dto is None:
+            return True
+        return self._article_has_unprocessed_images(article_id)
+
+    async def _ensure_article_and_media(self, session: AsyncSession, article_id: int) -> None:
+        """Ensure article JSON exists on disk, then run media downloading and dithering."""
+        if not self.media_service:
+            return
+        dto = self.media_service.article_storage.read_article_json(article_id)
+        if dto is None and self.article_service is not None:
+            await self.article_service.process_article(session, article_id)
+        await self.media_service.process_article_media(session, article_id)
+
+    async def _run_background_media_batch(self, article_ids: List[int]) -> None:
+        """Process a batch of articles sequentially in a single background task."""
+        for aid in article_ids:
+            await self._safe_background_media_process(aid)
+
+    async def prepare_active_queue_media(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        device_id: Optional[int] = None,
+    ) -> Dict[str, int]:
+        """Backfill missing JSON and unprocessed images for all active reading queue items."""
+        if not self.media_service:
+            return {"candidates": 0, "processed": 0, "failed": 0}
+
+        async with session_factory() as session:
+            q_stmt = select(ReadingQueue.article_id).where(ReadingQueue.sync_status != "removed")
+            if device_id is not None:
+                q_stmt = q_stmt.where(ReadingQueue.device_id == device_id)
+            q_stmt = q_stmt.order_by(ReadingQueue.priority.desc())
+            active_ids = list(dict.fromkeys((await session.execute(q_stmt)).scalars().all()))
+
+            assets_map: Dict[int, List[Asset]] = {}
+            if active_ids:
+                a_res = await session.execute(select(Asset).where(Asset.article_id.in_(active_ids)))
+                for ast in a_res.scalars().all():
+                    assets_map.setdefault(ast.article_id, []).append(ast)
+
+            candidates = [aid for aid in active_ids if self._article_needs_media_prep(aid, assets_map)]
+
+        processed = 0
+        failed = 0
+        for aid in candidates:
+            try:
+                async with self._media_db_lock:
+                    async with session_factory() as session:
+                        await self._ensure_article_and_media(session, aid)
+                processed += 1
+            except Exception as e:
+                logger.warning("Active queue media prep failed for article %d: %s", aid, e)
+                failed += 1
+
+        return {"candidates": len(candidates), "processed": processed, "failed": failed}
+
     async def _safe_background_media_process(self, article_id: int) -> None:
-        """Background non-blocking media downloader/converter for queued articles (SQLite-serialized)."""
+        """Background non-blocking article extraction & media downloader/converter (SQLite-serialized)."""
         if not self.media_service or not self.session_factory:
             self._pending_media_ids.discard(article_id)
             return
         try:
             async with self._media_db_lock:
                 async with self.session_factory() as session:
-                    await self.media_service.process_article_media(session, article_id)
+                    await self._ensure_article_and_media(session, article_id)
         except Exception as e:
             logger.warning("Background media processing failed for article %d: %s", article_id, e, exc_info=True)
         finally:

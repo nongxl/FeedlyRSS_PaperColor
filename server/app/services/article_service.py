@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.exceptions import ResourceNotFoundException
 from app.models.article_blocks import NormalizedArticleDTO
-from app.models.entities import Article, Feed
+from app.models.entities import Article, Feed, ReadingQueue
 from app.services.article_cleaner import html_to_blocks, text_to_blocks
 from app.services.article_extractor import ArticleExtractor
 from app.services.reading_calculator import calculate_article_stats
@@ -50,6 +50,11 @@ class ArticleService:
 
         # Fallback to processing from database record
         dto = await self.process_article(session, article_id)
+        if self.media_service:
+            try:
+                dto = await self.media_service.process_article_media(session, article_id)
+            except Exception as me:
+                logger.warning("Media preprocessing failed for article %s during get_article: %s", article_id, me)
         return normalize_article_to_simplified(dto)
 
     async def process_article(
@@ -139,9 +144,34 @@ class ArticleService:
     ) -> Dict[str, Any]:
         """Batch process pending articles concurrently."""
         async with session_factory() as session:
-            stmt = select(Article.id).where(Article.status == "pending").limit(limit)
-            result = await session.execute(stmt)
-            article_ids = list(result.scalars().all())
+            # Prioritize pending articles that are already in the active reading queue
+            queued_stmt = (
+                select(Article.id)
+                .join(ReadingQueue, ReadingQueue.article_id == Article.id)
+                .where(
+                    Article.status == "pending",
+                    ReadingQueue.sync_status != "removed",
+                )
+                .order_by(ReadingQueue.priority.desc(), Article.published_at.desc())
+                .limit(limit)
+            )
+            article_ids = list((await session.execute(queued_stmt)).scalars().all())
+            seen_ids = set(article_ids)
+
+            if len(article_ids) < limit:
+                remaining = limit - len(article_ids)
+                fallback_stmt = (
+                    select(Article.id)
+                    .where(Article.status == "pending")
+                    .order_by(Article.published_at.desc())
+                    .limit(remaining + len(seen_ids))
+                )
+                for aid in (await session.execute(fallback_stmt)).scalars().all():
+                    if aid not in seen_ids:
+                        article_ids.append(aid)
+                        seen_ids.add(aid)
+                        if len(article_ids) >= limit:
+                            break
 
         if not article_ids:
             return {

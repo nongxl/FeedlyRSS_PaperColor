@@ -461,3 +461,128 @@ async def test_sync_now_endpoint(test_config: AppConfig):
             data = resp.json()
             assert data["status"] in ("completed", "failed")
             assert "latest_manifest_version" in data
+
+
+@pytest.mark.asyncio
+async def test_get_article_triggers_media_processing(test_config: AppConfig, monkeypatch):
+    """Verify ArticleService.get_article() extracts missing JSON and converts remote images to /api/v1/assets/{id}."""
+    from io import BytesIO
+    from PIL import Image
+    from app.services.article_extractor import ExtractionResult
+
+    img_buf = BytesIO()
+    Image.new("RGB", (60, 40), color=(200, 50, 50)).save(img_buf, format="PNG")
+    fake_png = img_buf.getvalue()
+
+    app = create_app(test_config, enable_scheduler=False)
+
+    async with app.router.lifespan_context(app):
+        session_factory = app.state.db_manager.session_factory
+        now = datetime.now(timezone.utc)
+
+        async with session_factory() as session:
+            feed = Feed(title="Media Feed", url="https://example.com/media.xml")
+            session.add(feed)
+            await session.commit()
+            await session.refresh(feed)
+
+            art = Article(
+                feed_id=feed.id,
+                guid="guid-get-art-media",
+                original_url="https://example.com/post-media",
+                title="Article With Image",
+                published_at=now,
+                summary="<p>Summary text</p>",
+                content_hash="init-hash-media",
+                status="pending",
+            )
+            session.add(art)
+            await session.commit()
+            await session.refresh(art)
+            art_id = art.id
+
+        async def fake_extract(*args, **kwargs):
+            return ExtractionResult(
+                title="Article With Image",
+                html_content='<p>Hello world</p><img src="https://cdn.example.com/photo.png" alt="pic" />',
+                content_status="FULL",
+            )
+
+        async def fake_download(url, proxy_policy="default", custom_proxy_url=None):
+            return fake_png
+
+        monkeypatch.setattr(app.state.article_extractor, "extract", fake_extract)
+        monkeypatch.setattr(app.state.media_service, "download_image_bytes", fake_download)
+
+        async with session_factory() as session:
+            dto = await app.state.article_service.get_article(session, art_id)
+
+        img_blocks = [b for b in dto.content_blocks if getattr(b, "type", None) == "image" and b.alt == "pic"]
+        assert len(img_blocks) == 1
+        assert img_blocks[0].src.startswith("/api/v1/assets/")
+
+
+@pytest.mark.asyncio
+async def test_background_media_process_extracts_missing_json(test_config: AppConfig, monkeypatch):
+    """Verify SyncService._safe_background_media_process() extracts pending article JSON before processing media."""
+    from io import BytesIO
+    from PIL import Image
+    from sqlalchemy import select
+    from app.services.article_extractor import ExtractionResult
+
+    img_buf = BytesIO()
+    Image.new("RGB", (60, 40), color=(40, 120, 220)).save(img_buf, format="PNG")
+    fake_png = img_buf.getvalue()
+
+    app = create_app(test_config, enable_scheduler=False)
+
+    async with app.router.lifespan_context(app):
+        session_factory = app.state.db_manager.session_factory
+        now = datetime.now(timezone.utc)
+
+        async with session_factory() as session:
+            feed = Feed(title="BG Feed", url="https://example.com/bg.xml")
+            session.add(feed)
+            await session.commit()
+            await session.refresh(feed)
+
+            art = Article(
+                feed_id=feed.id,
+                guid="guid-bg-extract-media",
+                original_url="https://example.com/post-bg",
+                title="Pending Article In Queue",
+                published_at=now,
+                summary="<p>Summary</p>",
+                content_hash="init-hash-bg",
+                status="pending",
+            )
+            session.add(art)
+            await session.commit()
+            await session.refresh(art)
+            art_id = art.id
+
+        async def fake_extract(*args, **kwargs):
+            return ExtractionResult(
+                title="Pending Article In Queue",
+                html_content='<p>Body</p><img src="https://cdn.example.com/bg.png" alt="bgpic" />',
+                content_status="FULL",
+            )
+
+        async def fake_download(url, proxy_policy="default", custom_proxy_url=None):
+            return fake_png
+
+        monkeypatch.setattr(app.state.article_extractor, "extract", fake_extract)
+        monkeypatch.setattr(app.state.media_service, "download_image_bytes", fake_download)
+
+        # Should not raise "Article document {id}.json not found on disk"
+        await app.state.sync_service._safe_background_media_process(art_id)
+
+        dto = app.state.article_storage.read_article_json(art_id)
+        assert dto is not None
+        img_blocks = [b for b in dto.content_blocks if getattr(b, "type", None) == "image" and b.alt == "bgpic"]
+        assert len(img_blocks) == 1
+        assert img_blocks[0].src.startswith("/api/v1/assets/")
+
+        async with session_factory() as session:
+            assets = (await session.execute(select(Asset).where(Asset.article_id == art_id))).scalars().all()
+            assert any(a.asset_type == "inline_image" for a in assets)

@@ -24,12 +24,14 @@ class FeedScheduler:
         fetcher: FeedFetcher,
         article_service: Optional[Any] = None,
         cleanup_service: Optional[Any] = None,
+        sync_service: Optional[Any] = None,
     ):
         self.config = config
         self.session_factory = session_factory
         self.fetcher = fetcher
         self.article_service = article_service
         self.cleanup_service = cleanup_service
+        self.sync_service = sync_service
         self.scheduler = AsyncIOScheduler()
         self.is_running = False
 
@@ -49,6 +51,11 @@ class FeedScheduler:
                     limit=30,
                 )
                 logger.info("Scheduled article & media preprocessing completed: %s", extract_res)
+            if self.sync_service:
+                queue_media_res = await self.sync_service.prepare_active_queue_media(
+                    self.session_factory,
+                )
+                logger.info("Scheduled active queue media backfill completed: %s", queue_media_res)
         except Exception as e:
             logger.error("Error during scheduled feed refresh: %s", e, exc_info=True)
 
