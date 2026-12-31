@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include <map>
 #include <vector>
 #include "ArticleModel.h"
 
@@ -32,6 +33,9 @@ public:
     static const int CONTENT_WIDTH = 368;
     static const int CONTENT_HEIGHT = 530; // 600 - 40 - 30
 
-    static std::vector<RenderPage> paginate(const ArticleDetail& article);
+    static std::vector<RenderPage> paginate(
+        const ArticleDetail& article,
+        const std::map<uint32_t, AssetDim>* assetDims = nullptr
+    );
     static int measureTextLines(const String& text, int fontSize, int maxWidth, std::vector<String>& outLines);
 };

@@ -2,8 +2,15 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <FS.h>
+#include <map>
 #include <vector>
 #include <esp_heap_caps.h>
+
+struct AssetDim {
+    uint16_t width = 0;
+    uint16_t height = 0;
+};
 
 struct SpiRamJsonAllocator : ArduinoJson::Allocator {
     void* allocate(size_t size) override {
@@ -154,6 +161,36 @@ struct ArticleDetail {
         return true;
     }
 
+    bool parseFromBuffer(const char* buf, size_t len) {
+        SpiRamJsonAllocator allocator;
+        JsonDocument doc(&allocator);
+        DeserializationError err = deserializeJson(doc, buf, len);
+        if (err) {
+            Serial.printf("[ArticleModel] Buffer JSON parse error: %s (len=%u)\n", err.c_str(), (unsigned)len);
+            return false;
+        }
+        return parseFromDoc(doc);
+    }
+
+    bool parseFromFile(File& file) {
+        size_t sz = file.size();
+        if (sz == 0) {
+            Serial.println("[ArticleModel] Article file is empty.");
+            return false;
+        }
+        char* buf = (char*)heap_caps_malloc(sz + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!buf) buf = (char*)malloc(sz + 1);
+        if (!buf) {
+            Serial.printf("[ArticleModel] Failed to allocate %u bytes, falling back to stream parse.\n", (unsigned)(sz + 1));
+            return parseFromStream(file);
+        }
+        size_t readBytes = file.read((uint8_t*)buf, sz);
+        buf[readBytes] = '\0';
+        bool ok = parseFromBuffer(buf, readBytes);
+        heap_caps_free(buf);
+        return ok;
+    }
+
     bool parseFromStream(Stream& stream) {
         SpiRamJsonAllocator allocator;
         JsonDocument doc(&allocator);
@@ -196,9 +233,11 @@ struct MagazineCatalog {
     int total_articles = 0;
     int total_reading_minutes = 0;
     std::vector<ManifestItemBrief> articles;
+    std::map<uint32_t, AssetDim> asset_dims;
 
     bool parseFromDoc(JsonVariantConst doc) {
         articles.clear();
+        asset_dims.clear();
         total_reading_minutes = 0;
 
         manifest_version = doc["manifest_version"] | "";
@@ -220,15 +259,43 @@ struct MagazineCatalog {
 
             JsonArrayConst assets = o["assets"].as<JsonArrayConst>();
             for (JsonObjectConst a : assets) {
-                String atype = a["asset_type"] | "";
-                if (atype == "cover" || atype == "inline_image") {
-                    item.cover_asset_id = a["asset_id"] | 0;
-                    break;
+                uint32_t astId = a["asset_id"] | 0;
+                uint16_t w = (uint16_t)(a["width"] | 0);
+                uint16_t h = (uint16_t)(a["height"] | 0);
+                if (astId > 0 && w > 0 && h > 0) {
+                    asset_dims[astId] = {w, h};
+                }
+                if (item.cover_asset_id == 0) {
+                    String atype = a["asset_type"] | "";
+                    if (atype == "cover" || atype == "inline_image") {
+                        item.cover_asset_id = astId;
+                    }
                 }
             }
             articles.push_back(item);
         }
         return true;
+    }
+
+    bool parseFromFile(File& file) {
+        size_t sz = file.size();
+        if (sz == 0) return false;
+        char* buf = (char*)heap_caps_malloc(sz + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!buf) buf = (char*)malloc(sz + 1);
+        if (!buf) {
+            return parseFromStream(file);
+        }
+        size_t readBytes = file.read((uint8_t*)buf, sz);
+        buf[readBytes] = '\0';
+        SpiRamJsonAllocator allocator;
+        JsonDocument doc(&allocator);
+        DeserializationError err = deserializeJson(doc, buf, readBytes);
+        heap_caps_free(buf);
+        if (err) {
+            Serial.printf("[Catalog] Buffer JSON parse error: %s\n", err.c_str());
+            return false;
+        }
+        return parseFromDoc(doc);
     }
 
     bool parseFromStream(Stream& stream) {

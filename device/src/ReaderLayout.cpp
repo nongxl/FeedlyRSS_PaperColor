@@ -83,7 +83,10 @@ int ReaderLayout::measureTextLines(const String& text, int fontSize, int maxWidt
     return outLines.size();
 }
 
-std::vector<RenderPage> ReaderLayout::paginate(const ArticleDetail& article) {
+std::vector<RenderPage> ReaderLayout::paginate(
+    const ArticleDetail& article,
+    const std::map<uint32_t, AssetDim>* assetDims
+) {
     std::vector<RenderPage> pages;
     RenderPage currentPage;
     currentPage.page_index = 0;
@@ -280,59 +283,75 @@ std::vector<RenderPage> ReaderLayout::paginate(const ArticleDetail& article) {
             }
 
             case BLOCK_IMAGE: {
-                StorageManager& storage = StorageManager::getInstance();
-                String assetPath = (block.asset_id > 0) ? storage.getAssetPath(block.asset_id) : "";
-                bool hasLocalAsset = (block.asset_id > 0 && storage.fileExists(assetPath));
+                bool hasLocalAsset = false;
+                uint32_t imgW = 0, imgRawH = 0;
+
+                // Fast path: use cached asset dimensions from manifest.json (zero SD card I/O!)
+                if (block.asset_id > 0 && assetDims != nullptr) {
+                    auto it = assetDims->find(block.asset_id);
+                    if (it != assetDims->end() && it->second.width > 0 && it->second.height > 0) {
+                        hasLocalAsset = true;
+                        imgW = it->second.width;
+                        imgRawH = it->second.height;
+                    }
+                }
+
+                // Fallback path: inspect SD card file header only when manifest dim cache missed
+                if (!hasLocalAsset && block.asset_id > 0) {
+                    StorageManager& storage = StorageManager::getInstance();
+                    String assetPath = storage.getAssetPath(block.asset_id);
+                    if (storage.fileExists(assetPath)) {
+                        hasLocalAsset = true;
+                        File imgFile = SD.open(assetPath.c_str(), FILE_READ);
+                        if (imgFile) {
+                            uint8_t hdr[24] = {0};
+                            size_t r = imgFile.read(hdr, 24);
+                            if (r == 24 && hdr[0] == 0x89 && hdr[1] == 'P' && hdr[2] == 'N' && hdr[3] == 'G') {
+                                imgW = ((uint32_t)hdr[16] << 24) | ((uint32_t)hdr[17] << 16) | ((uint32_t)hdr[18] << 8) | hdr[19];
+                                imgRawH = ((uint32_t)hdr[20] << 24) | ((uint32_t)hdr[21] << 16) | ((uint32_t)hdr[22] << 8) | hdr[23];
+                            } else if (r >= 4 && hdr[0] == 0xFF && hdr[1] == 0xD8) {
+                                // Lightweight JPEG SOF0/SOF2 parser (scan first 16KB for dimensions)
+                                imgFile.seek(2);
+                                size_t scanned = 2;
+                                while (imgFile.available() && scanned < 16384) {
+                                    int b = imgFile.read();
+                                    scanned++;
+                                    if (b != 0xFF) continue;
+                                    int marker = imgFile.read();
+                                    scanned++;
+                                    while (marker == 0xFF && imgFile.available()) {
+                                        marker = imgFile.read();
+                                        scanned++;
+                                    }
+                                    if (marker < 0 || marker == 0xD9 || marker == 0xDA) break;
+                                    if (marker == 0xC0 || marker == 0xC1 || marker == 0xC2) {
+                                        uint8_t sof[7] = {0};
+                                        if (imgFile.read(sof, 7) == 7) {
+                                            imgRawH = ((uint32_t)sof[3] << 8) | sof[4];
+                                            imgW    = ((uint32_t)sof[5] << 8) | sof[6];
+                                        }
+                                        break;
+                                    } else {
+                                        uint8_t lenBuf[2] = {0};
+                                        if (imgFile.read(lenBuf, 2) != 2) break;
+                                        uint16_t segLen = ((uint16_t)lenBuf[0] << 8) | lenBuf[1];
+                                        if (segLen < 2) break;
+                                        imgFile.seek(imgFile.position() + segLen - 2);
+                                        scanned += segLen;
+                                    }
+                                }
+                            }
+                            imgFile.close();
+                        }
+                    }
+                }
 
                 if (hasLocalAsset) {
                     int imgH = 200;
-                    // Inspect PNG IHDR or JPEG SOF header to calculate exact aspect-preserving height
-                    File imgFile = SD.open(assetPath.c_str(), FILE_READ);
-                    if (imgFile) {
-                        uint8_t hdr[24] = {0};
-                        size_t r = imgFile.read(hdr, 24);
-                        uint32_t imgW = 0, imgRawH = 0;
-                        if (r == 24 && hdr[0] == 0x89 && hdr[1] == 'P' && hdr[2] == 'N' && hdr[3] == 'G') {
-                            imgW = ((uint32_t)hdr[16] << 24) | ((uint32_t)hdr[17] << 16) | ((uint32_t)hdr[18] << 8) | hdr[19];
-                            imgRawH = ((uint32_t)hdr[20] << 24) | ((uint32_t)hdr[21] << 16) | ((uint32_t)hdr[22] << 8) | hdr[23];
-                        } else if (r >= 4 && hdr[0] == 0xFF && hdr[1] == 0xD8) {
-                            // Lightweight JPEG SOF0/SOF2 parser (scan first 16KB for dimensions)
-                            imgFile.seek(2);
-                            size_t scanned = 2;
-                            while (imgFile.available() && scanned < 16384) {
-                                int b = imgFile.read();
-                                scanned++;
-                                if (b != 0xFF) continue;
-                                int marker = imgFile.read();
-                                scanned++;
-                                while (marker == 0xFF && imgFile.available()) {
-                                    marker = imgFile.read();
-                                    scanned++;
-                                }
-                                if (marker < 0 || marker == 0xD9 || marker == 0xDA) break;
-                                if (marker == 0xC0 || marker == 0xC1 || marker == 0xC2) {
-                                    uint8_t sof[7] = {0};
-                                    if (imgFile.read(sof, 7) == 7) {
-                                        imgRawH = ((uint32_t)sof[3] << 8) | sof[4];
-                                        imgW    = ((uint32_t)sof[5] << 8) | sof[6];
-                                    }
-                                    break;
-                                } else {
-                                    uint8_t lenBuf[2] = {0};
-                                    if (imgFile.read(lenBuf, 2) != 2) break;
-                                    uint16_t segLen = ((uint16_t)lenBuf[0] << 8) | lenBuf[1];
-                                    if (segLen < 2) break;
-                                    imgFile.seek(imgFile.position() + segLen - 2);
-                                    scanned += segLen;
-                                }
-                            }
-                        }
-                        if (imgW > 0 && imgRawH > 0) {
-                            const float maxImgH = 280.0f;
-                            float scale = std::min(1.0f, std::min((float)CONTENT_WIDTH / (float)imgW, maxImgH / (float)imgRawH));
-                            imgH = std::max(64, (int)(imgRawH * scale));
-                        }
-                        imgFile.close();
+                    if (imgW > 0 && imgRawH > 0) {
+                        const float maxImgH = 280.0f;
+                        float scale = std::min(1.0f, std::min((float)CONTENT_WIDTH / (float)imgW, maxImgH / (float)imgRawH));
+                        imgH = std::max(64, (int)(imgRawH * scale));
                     }
 
                     int captionH = (block.caption.length() > 0) ? 22 : 0;

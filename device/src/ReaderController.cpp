@@ -18,6 +18,8 @@ bool ReaderController::init() {
 
 void ReaderController::reloadCatalog() {
     _catalogLoaded = false;
+    _currentArticle = ArticleDetail();
+    _pages.clear();
     loadCatalog();
 }
 
@@ -311,22 +313,44 @@ void ReaderController::openArticle(uint32_t articleId, int targetPage) {
     }
     commitTocDismissals();
 
-    StorageManager& storage = StorageManager::getInstance();
-    String articlePath = storage.getArticlePath(articleId);
+    uint32_t tStart = millis();
+    uint32_t parseMs = 0;
+    uint32_t layoutMs = 0;
+    HAL::getInstance().setHighPerformanceMode(true);
 
-    if (!storage.fileExists(articlePath)) {
-        Serial.printf("[Controller] Article %u not found on SD card.\n", articleId);
-        HAL::getInstance().showStatusMessage("Article Error", "Article file missing", "Please re-sync magazine.");
-        return;
-    }
+    bool cacheHit = (_currentArticle.meta.article_id == articleId && !_pages.empty());
+    if (!cacheHit) {
+        StorageManager& storage = StorageManager::getInstance();
+        String articlePath = storage.getArticlePath(articleId);
 
-    File f = storage.openFile(articlePath, FILE_READ);
-    if (!f || !_currentArticle.parseFromStream(f)) {
-        if (f) f.close();
-        Serial.printf("[Controller] Failed to parse article JSON for %u\n", articleId);
-        return;
+        if (!storage.fileExists(articlePath)) {
+            Serial.printf("[Controller] Article %u not found on SD card.\n", articleId);
+            HAL::getInstance().setHighPerformanceMode(false);
+            HAL::getInstance().showStatusMessage("Article Error", "Article file missing", "Please re-sync magazine.");
+            return;
+        }
+
+        uint32_t tParse = millis();
+        File f = storage.openFile(articlePath, FILE_READ);
+        if (!f || !_currentArticle.parseFromFile(f)) {
+            if (f) f.close();
+            Serial.printf("[Controller] Failed to parse article JSON for %u\n", articleId);
+            HAL::getInstance().setHighPerformanceMode(false);
+            return;
+        }
+        f.close();
+        parseMs = millis() - tParse;
+
+        // Pre-calculate pagination using manifest asset dimension cache (zero SD header I/O)
+        uint32_t tLayout = millis();
+        _pages = ReaderLayout::paginate(_currentArticle, &_catalog.asset_dims);
+        layoutMs = millis() - tLayout;
+        if (_pages.empty()) {
+            Serial.printf("[Controller] Article %u produced 0 pages.\n", articleId);
+            HAL::getInstance().setHighPerformanceMode(false);
+            return;
+        }
     }
-    f.close();
 
     // Check if saved in pending state
     _isCurrentArticleSaved = false;
@@ -337,8 +361,9 @@ void ReaderController::openArticle(uint32_t articleId, int targetPage) {
         }
     }
 
-    // Pre-calculate pagination
-    _pages = ReaderLayout::paginate(_currentArticle);
+    Serial.printf("[Controller] Article %u ready in %lu ms (cache=%d, parse=%lu ms, layout=%lu ms, pages=%u)\n",
+                  articleId, (unsigned long)(millis() - tStart), cacheHit ? 1 : 0,
+                  (unsigned long)parseMs, (unsigned long)layoutMs, (unsigned)_pages.size());
 
     if (targetPage < 0) targetPage = 0;
     if (targetPage >= (int)_pages.size()) targetPage = (int)_pages.size() - 1;
@@ -516,21 +541,41 @@ bool ReaderController::resumeBookshelf(int selectedIndex, bool renderScreen) {
 }
 
 bool ReaderController::resumeArticle(uint32_t articleId, int pageIndex, bool renderScreen) {
-    StorageManager& storage = StorageManager::getInstance();
-    String articlePath = storage.getArticlePath(articleId);
+    uint32_t tStart = millis();
+    uint32_t parseMs = 0;
+    uint32_t layoutMs = 0;
+    HAL::getInstance().setHighPerformanceMode(true);
 
-    if (!storage.fileExists(articlePath)) {
-        Serial.printf("[Controller] Resume failed: Article %u not found on SD card.\n", articleId);
-        return false;
-    }
+    bool cacheHit = (_currentArticle.meta.article_id == articleId && !_pages.empty());
+    if (!cacheHit) {
+        StorageManager& storage = StorageManager::getInstance();
+        String articlePath = storage.getArticlePath(articleId);
 
-    File f = storage.openFile(articlePath, FILE_READ);
-    if (!f || !_currentArticle.parseFromStream(f)) {
-        if (f) f.close();
-        Serial.printf("[Controller] Resume failed: Failed to parse article JSON for %u\n", articleId);
-        return false;
+        if (!storage.fileExists(articlePath)) {
+            Serial.printf("[Controller] Resume failed: Article %u not found on SD card.\n", articleId);
+            HAL::getInstance().setHighPerformanceMode(false);
+            return false;
+        }
+
+        uint32_t tParse = millis();
+        File f = storage.openFile(articlePath, FILE_READ);
+        if (!f || !_currentArticle.parseFromFile(f)) {
+            if (f) f.close();
+            Serial.printf("[Controller] Resume failed: Failed to parse article JSON for %u\n", articleId);
+            HAL::getInstance().setHighPerformanceMode(false);
+            return false;
+        }
+        f.close();
+        parseMs = millis() - tParse;
+
+        uint32_t tLayout = millis();
+        _pages = ReaderLayout::paginate(_currentArticle, &_catalog.asset_dims);
+        layoutMs = millis() - tLayout;
+        if (_pages.empty()) {
+            HAL::getInstance().setHighPerformanceMode(false);
+            return false;
+        }
     }
-    f.close();
 
     _isCurrentArticleSaved = false;
     for (const auto& pi : PendingStateManager::getInstance().getItems()) {
@@ -540,10 +585,9 @@ bool ReaderController::resumeArticle(uint32_t articleId, int pageIndex, bool ren
         }
     }
 
-    _pages = ReaderLayout::paginate(_currentArticle);
-    if (_pages.empty()) {
-        return false;
-    }
+    Serial.printf("[Controller] Article %u resumed in %lu ms (cache=%d, parse=%lu ms, layout=%lu ms, pages=%u)\n",
+                  articleId, (unsigned long)(millis() - tStart), cacheHit ? 1 : 0,
+                  (unsigned long)parseMs, (unsigned long)layoutMs, (unsigned)_pages.size());
 
     if (pageIndex < 0) pageIndex = 0;
     if (pageIndex >= (int)_pages.size()) pageIndex = (int)_pages.size() - 1;
@@ -562,6 +606,7 @@ bool ReaderController::resumeArticle(uint32_t articleId, int pageIndex, bool ren
             getNextArticleTitle()
         );
     } else {
+        HAL::getInstance().setHighPerformanceMode(false);
         Serial.printf("[Controller] Silently resumed article %u at page %d (E-Paper display retained)\n", articleId, pageIndex);
     }
     syncRtcResumeState();
